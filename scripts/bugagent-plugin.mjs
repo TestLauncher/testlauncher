@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { constants, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,6 +162,23 @@ export function validateZip(zip, entries) {
   assert(zip.equals(buildZip(entries)), 'ZIP differs from canonical validated source');
 }
 
+export function writeZip(output, zip) {
+  const dist = dirname(output);
+  mkdirSync(dist, { recursive: true });
+  assert.equal(realpathSync(dist), dist, 'Output directory cannot traverse symlinks');
+  // Publish a new private inode. Never check and then truncate the existing
+  // output: rename replaces the directory entry without opening its target.
+  // As with the package source, the checkout directory must be trusted.
+  const temporary = mkdtempSync(join(dist, '.bugagent-zip-'));
+  try {
+    const staged = join(temporary, 'archive.zip');
+    writeFileSync(staged, zip, { mode: 0o600, flag: 'wx' });
+    renameSync(staged, output);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 function main(args) {
   assert(args.length === 1 && ['validate', 'build', 'validate-zip'].includes(args[0]),
     'Usage: node scripts/bugagent-plugin.mjs validate|build|validate-zip');
@@ -174,17 +191,7 @@ function main(args) {
   }
   const zip = buildZip(entries);
   if (args[0] === 'build') {
-    const dist = dirname(OUTPUT);
-    mkdirSync(dist, { recursive: true });
-    assert.equal(realpathSync(dist), dist, 'Output directory cannot traverse symlinks');
-    try {
-      const stat = lstatSync(OUTPUT);
-      assert(stat.isFile() && stat.nlink === 1, 'Unsafe output file');
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-    writeFileSync(OUTPUT, zip, { mode: 0o600,
-      flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW });
+    writeZip(OUTPUT, zip);
   }
   assert.equal(realpathSync(OUTPUT), OUTPUT, 'Output cannot traverse symlinks');
   validateZip(readFileSync(OUTPUT), entries);
