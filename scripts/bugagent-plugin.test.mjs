@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { FILES, ROOT, REPO, readPackage, validateEntries, validateMarketplace,
-  buildZip, validateZip, crc32 } from './bugagent-plugin.mjs';
+  buildZip, validateZip, writeZip, crc32 } from './bugagent-plugin.mjs';
 import { validateSchema } from './bugagent-plugin-schema.mjs';
 
 const source = readPackage();
@@ -13,6 +13,34 @@ function changed(name, value) {
   return entries;
 }
 const json = name => JSON.parse(source.get(name));
+
+test('archive rebuild replaces the file with private permissions and complete bytes', () => {
+  const temp = mkdtempSync(join(ROOT, '.plugin-test-'));
+  try {
+    const output = join(temp, 'preview.zip');
+    writeFileSync(output, 'previous archive');
+    chmodSync(output, 0o644);
+    const zip = buildZip(source);
+    writeZip(output, zip);
+    assert.deepEqual(readFileSync(output), zip);
+    if (process.platform !== 'win32') assert.equal(statSync(output).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(temp), ['preview.zip']);
+    writeZip(output, zip);
+    validateZip(readFileSync(output), source);
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('failed archive publication leaves the existing directory and no temporary files', () => {
+  const temp = mkdtempSync(join(ROOT, '.plugin-test-'));
+  try {
+    const output = join(temp, 'preview.zip');
+    mkdirSync(output);
+    writeFileSync(join(output, 'keep.txt'), 'existing content');
+    assert.throws(() => writeZip(output, buildZip(source)));
+    assert.equal(readFileSync(join(output, 'keep.txt'), 'utf8'), 'existing content');
+    assert.deepEqual(readdirSync(temp), ['preview.zip']);
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+});
 
 test('public source, license and discovery validate without networking', () => {
   validateEntries(source);
